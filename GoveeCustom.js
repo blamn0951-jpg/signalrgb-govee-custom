@@ -100,7 +100,7 @@ export function Publisher()       { return "Custom"; }
 export function Size()            { return [1, 1]; }
 export function DefaultPosition() { return [0, 70]; }
 export function DefaultScale()    { return 1.0; }
-export function SubdeviceController() { return false; }
+export function SubdeviceController() { return true; }
 
 export function ControllableParameters() {
     return [
@@ -148,8 +148,13 @@ export function Initialize() {
     device.setName(controller.name || ("Govee " + (dev.sku || "device")));
 
     buildLayout(dev.ledCount);
-    device.setSize([dev.layoutW, dev.layoutH]);
-    device.setControllableLeds(dev.ledNames, dev.ledPositions);
+device.setSize([1, 1]);
+for (const name of dev.subs) {
+    device.createSubdevice(name);
+    device.setSubdeviceName(name, name);
+    device.setSubdeviceSize(name, dev.perSide, 1);
+    device.setSubdeviceLeds(name, dev.ledNames, dev.ledPositions);
+}
 
     // Own send-only socket for this device instance. Bind to a stable, unique
     // high port derived from the device IP so multiple devices don't collide
@@ -168,14 +173,14 @@ export function Initialize() {
 }
 
 function buildLayout(n) {
+    const per = Math.ceil(n / 2);
+    dev.perSide = 12;
+    dev.subs = [];
     dev.ledNames = [];
     dev.ledPositions = [];
-    const perSide = Math.ceil(n / 2);
-    for (let i = 0; i < n; i++) {
-        const side = i < perSide ? 0 : 1;
-        const idx = i % perSide;              // 0 = bottom of that side
-        dev.ledNames.push((side === 0 ? "Left " : "Right ") + (idx + 1));
-        dev.ledPositions.push([side, perSide - 1 - idx]);
+    for (let i = 0; i < per; i++) {
+        dev.ledNames.push("LED " + (i + 1));   // 1 = bottom of the bar stack
+        dev.ledPositions.push([i, 0]);          // 12 wide x 1 tall
     }
     dev.layoutW = 2;
     dev.layoutH = perSide;
@@ -198,16 +203,17 @@ export function Render() {
 
     // Sample the SignalRGB canvas per zone.
     const colors = [];
-    for (let i = 0; i < dev.ledCount; i++) {
-        const p = dev.ledPositions[i];
-        let c;
-        if (lightingMode === "Forced") {
-            c = toRgb(forcedColor);
-        } else {
-            c = device.color(p[0], p[1]); // [r,g,b]
-        }
-        colors.push(c);
+    for (let s = 0; s < dev.subs.length; s++) {
+        for (let i = 0; i < dev.perSide; i++) {
+            let c;
+            if (lightingMode === "Forced") {
+                c = toRgb(forcedColor);
+            } else {
+                c = device.subdeviceColor(dev.subs[s], i, 0);
+            }
+            colors.push(c || [0, 0, 0]);
     }
+}
 
     let ok;
     if (dev.protocol === PROTO_SOLID) {
