@@ -63,7 +63,7 @@ const GRADIENT_OFF_SKUS = [
  * These six are your confirmed devices. Anything else falls back to DEFAULT.
  * -------------------------------------------------------------------------- */
 const SKU_PROFILES = {
-    "H610A": { protocol: PROTO_DREAMVIEW, leds: 6,  label: "Glide Lively Bars" },
+    "H610A": { protocol: PROTO_DREAMVIEW, leds: 24, label: "Glide Lively Bars" },
     "H6062": { protocol: PROTO_DREAMVIEW, leds: 7,  label: "Glide Wall Light" },
     "H6061": { protocol: PROTO_DREAMVIEW, leds: 10, label: "Hexa Panels" },
     "H6143": { protocol: PROTO_DREAMVIEW, leds: 15, label: "RGBIC Strip" },
@@ -148,8 +148,8 @@ export function Initialize() {
     device.setName(controller.name || ("Govee " + (dev.sku || "device")));
 
     buildLayout(dev.ledCount);
-    device.setSize([dev.ledCount, 1]);
-   device.setControllableLeds(dev.ledNames, dev.ledPositions);
+    device.setSize([dev.layoutW, dev.layoutH]);
+    device.setControllableLeds(dev.ledNames, dev.ledPositions);
 
     // Own send-only socket for this device instance. Bind to a stable, unique
     // high port derived from the device IP so multiple devices don't collide
@@ -170,10 +170,15 @@ export function Initialize() {
 function buildLayout(n) {
     dev.ledNames = [];
     dev.ledPositions = [];
+    const perSide = Math.ceil(n / 2);
     for (let i = 0; i < n; i++) {
-        dev.ledNames.push("Zone " + (i + 1));
-        dev.ledPositions.push([i, 0]);
+        const side = i < perSide ? 0 : 1;
+        const idx = i % perSide;              // 0 = bottom of that side
+        dev.ledNames.push((side === 0 ? "Left " : "Right ") + (idx + 1));
+        dev.ledPositions.push([side, perSide - 1 - idx]);
     }
+    dev.layoutW = 2;
+    dev.layoutH = perSide;
 }
 
 export function Render() {
