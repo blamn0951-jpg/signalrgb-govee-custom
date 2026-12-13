@@ -386,8 +386,13 @@ export function DiscoveryService() {
             this.saveCache();
         } else {
             // Known device — keep IP fresh in case DHCP moved it.
-            this.controllers[ip].ip = ip;
-            service.updateController(this.controllers[ip]);
+            const prof = profileForSku(d.sku);
+            const c = this.controllers[ip];
+            c.ip = ip;
+            c.protocol = prof.protocol;
+            c.ledCount = prof.leds;
+            service.updateController(c);
+            this.saveCache();
         }
     };
 
@@ -411,17 +416,21 @@ export function DiscoveryService() {
     };
 
     this.loadCache = function () {
-        try {
-            const raw = service.getSetting("goveeCustom", "cache");
-            if (!raw) return;
-            const cached = JSON.parse(raw);
-            for (const ip of Object.keys(cached)) {
-                const ctrl = cached[ip];
-                this.controllers[ip] = ctrl;
-                service.addController(ctrl);
-                service.announceController(ctrl);
-                service.log("Restored cached " + (ctrl.name || ip));
-            }
-        } catch (e) { /* ignore */ }
-    };
+    try {
+        const raw = service.getSetting("goveeCustom", "cache");
+        if (!raw) return;
+        const cached = JSON.parse(raw);
+        for (const ip of Object.keys(cached)) {
+            const ctrl = cached[ip];
+            const prof = profileForSku(ctrl.sku);   // re-apply current profile
+            ctrl.protocol = prof.protocol;
+            ctrl.ledCount = prof.leds;
+            ctrl.name = "Govee " + (ctrl.sku || "device") + " (" + prof.label + ")";
+            this.controllers[ip] = ctrl;
+            service.addController(ctrl);
+            service.announceController(ctrl);
+            service.log("Restored cached " + ctrl.name + " (" + ctrl.ledCount + " zones)");
+        }
+    } catch (e) { /* ignore */ }
+};
 }
