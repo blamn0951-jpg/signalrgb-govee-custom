@@ -171,7 +171,8 @@ function buildLayout(n) {
     dev.ledNames = [];
     dev.ledPositions = [];
     for (let i = 0; i < n; i++) {
-       device.setControllableLeds(dev.ledNames, dev.ledPositions);
+        dev.ledNames.push("Zone " + (i + 1));
+        dev.ledPositions.push([i, 0]);
     }
 }
 
