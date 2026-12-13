@@ -149,8 +149,7 @@ export function Initialize() {
 
     buildLayout(dev.ledCount);
     device.setSize([dev.ledCount, 1]);
-    device.setLedNames(dev.ledNames);
-    device.setLedPositions(dev.ledPositions);
+   device.setControllableLeds(dev.ledNames, dev.ledPositions);
 
     // Own send-only socket for this device instance. Bind to a stable, unique
     // high port derived from the device IP so multiple devices don't collide
