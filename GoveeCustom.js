@@ -2,38 +2,16 @@ import udp from "@SignalRGB/udp";
 import { encode } from "@SignalRGB/base64";
 
 /* =============================================================================
- * Govee Custom  —  self-contained SignalRGB network plugin
+ * Govee Custom  -  self-contained SignalRGB network plugin
  * -----------------------------------------------------------------------------
  * Auto-discovers Govee LAN devices on the local network and drives them in
  * real time using the DreamView / Razer streaming protocol.
  *
- * Why this exists / how it differs from the stock "Govee Direct Connect":
- *   - Named "Govee Custom" so it lives alongside (not on top of) the original.
- *   - The render side is SEND-ONLY and ALWAYS STREAMS. It never waits for a
- *     device status reply before sending color frames. The stock plugin gates
- *     frames on receiving onOff==1, and because Govee firmware replies on a
- *     fixed port (4002) that the discovery service owns, that reply frequently
- *     fails to relay back after a SignalRGB restart/update -> lights sit dark
- *     until you disable/re-enable the device. We remove that gate.
- *   - Each device re-arms itself (turn-on + razer-on) on a heartbeat, so after
- *     an app update or a power blip the lights come back with no manual step.
- *
  * IMPORTANT: This plugin binds UDP 4002 for discovery, the same port the stock
  * Govee plugin uses. DISABLE the original Govee plugin or they will conflict.
- *
- * Protocol frame formats (header, length, XOR checksum) are ported verbatim
- * from the proven community implementation, so behavior matches what already
- * works on your devices.
  * ========================================================================== */
 
-/* ----------------------------------------------------------------------------
- * OPTIONAL: hard-coded fallback IPs.
- * Multicast discovery works on most single-subnet home LANs. If yours is
- * flaky (some routers/VLANs drop multicast), reserve each device's IP in your
- * router (DHCP reservation) and list them here. They'll be scanned by unicast
- * every poll in addition to multicast. Example:
- *   const MANUAL_IPS = ["192.168.1.50", "192.168.1.51"];
- * -------------------------------------------------------------------------- */
+/* Hard-coded fallback IPs, scanned by unicast every poll in addition to multicast. */
 const MANUAL_IPS = ["192.168.1.104"];
 
 /* Govee network ports (fixed by firmware) */
@@ -48,20 +26,15 @@ const PROTO_DREAMVIEW = 1; // per-segment RGBIC streaming (default)
 const PROTO_RAZER     = 2; // alternate per-segment
 const PROTO_SOLID     = 3; // single color (whole device)
 
-/* Devices that expect the "gradient off" flag = 0 in the DreamView frame.
- * Ported from the reference implementation. */
+/* Devices that expect the "gradient off" flag = 0 in the DreamView frame. */
 const GRADIENT_OFF_SKUS = [
     "H610A", "H6056", "H6047", "H610B", "H6046", "H6608", "H6609", "H606A",
     "H6065", "H6066", "H6067", "H6061", "H6043", "H6042", "H70BC", "H6063",
     "H6069", "H8069"
 ];
 
-/* -----------------------------------------------------------------------------
- * Per-SKU setup profiles. Matched by exact SKU first, then by prefix
- * (so H6076A resolves to the H6076 profile). `leds` is a sensible STARTING
- * segment count — set it to whatever your Govee app shows for that device.
- * These six are your confirmed devices. Anything else falls back to DEFAULT.
- * -------------------------------------------------------------------------- */
+/* Per-SKU setup profiles. Matched by exact SKU first, then by prefix.
+ * H610A: measured 24 segments (12 left, then 12 right, each bottom to top). */
 const SKU_PROFILES = {
     "H610A": { protocol: PROTO_DREAMVIEW, leds: 24, label: "Glide Lively Bars" },
     "H6062": { protocol: PROTO_DREAMVIEW, leds: 7,  label: "Glide Wall Light" },
@@ -76,7 +49,7 @@ function profileForSku(sku) {
     if (!sku) return DEFAULT_PROFILE;
     if (SKU_PROFILES[sku]) return SKU_PROFILES[sku];
     for (const key of Object.keys(SKU_PROFILES)) {
-        if (sku.indexOf(key) === 0) return SKU_PROFILES[key]; // prefix match (H6076A -> H6076)
+        if (sku.indexOf(key) === 0) return SKU_PROFILES[key];
     }
     return DEFAULT_PROFILE;
 }
@@ -94,13 +67,13 @@ function gradientOffFor(sku) {
  * ========================================================================== */
 
 export function Name()            { return "Govee Custom"; }
-export function Version()         { return "1.0.1"; }
+export function Version()         { return "1.1.0"; }
 export function Type()            { return "network"; }
 export function Publisher()       { return "Custom"; }
 export function Size()            { return [1, 1]; }
 export function DefaultPosition() { return [0, 70]; }
 export function DefaultScale()    { return 1.0; }
-export function SubdeviceController() { return false; }
+export function SubdeviceController() { return true; }
 
 export function ControllableParameters() {
     return [
@@ -126,6 +99,8 @@ let dev = {
     sock: null,
     ledNames: [],
     ledPositions: [],
+    perSide: 12,
+    subs: [],
     lastFrame: 0,
     lastArm: 0,
     lastSolid: "",
@@ -138,7 +113,6 @@ let dev = {
 const MIN_FRAME_MS = 25; // ~40 fps cap (Govee streaming ceiling)
 
 export function Initialize() {
-    // Pull config from the announced controller (plain data only).
     dev.ip          = controller.ip;
     dev.sku         = controller.sku;
     dev.protocol    = controller.protocol || PROTO_DREAMVIEW;
@@ -148,12 +122,15 @@ export function Initialize() {
     device.setName(controller.name || ("Govee " + (dev.sku || "device")));
 
     buildLayout(dev.ledCount);
-    device.setSize([dev.layoutW, dev.layoutH]);
-    device.setControllableLeds(dev.ledNames, dev.ledPositions);
+    device.setSize([1, 1]);
+    for (const name of dev.subs) {
+        device.createSubdevice(name);
+        device.setSubdeviceName(name, name);
+        device.setSubdeviceSize(name, dev.perSide, 1);
+        device.setSubdeviceLeds(name, dev.ledNames, dev.ledPositions);
+    }
 
-    // Own send-only socket for this device instance. Bind to a stable, unique
-    // high port derived from the device IP so multiple devices don't collide
-    // (the @SignalRGB/udp module expects a bound socket before writing).
+    // Own send-only socket for this device instance.
     dev.sock = udp.createSocket();
     dev.sock.on("error", (err, msg) => device.log("socket error: " + msg));
     const lastOctet = parseInt(("" + dev.ip).split(".").pop(), 10) || 0;
@@ -168,17 +145,15 @@ export function Initialize() {
 }
 
 function buildLayout(n) {
+    const per = Math.ceil(n / 2);
+    dev.perSide = per;
+    dev.subs = ["Left Bars", "Right Bars"];
     dev.ledNames = [];
     dev.ledPositions = [];
-    const perSide = Math.ceil(n / 2);
-    for (let i = 0; i < n; i++) {
-        const side = i < perSide ? 0 : 1;
-        const idx = i % perSide;              // 0 = bottom of that side
-        dev.ledNames.push((side === 0 ? "Left " : "Right ") + (idx + 1));
-        dev.ledPositions.push([side, perSide - 1 - idx]);
+    for (let i = 0; i < per; i++) {
+        dev.ledNames.push("LED " + (i + 1));   // 1 = bottom of the bar stack
+        dev.ledPositions.push([i, 0]);          // per-side wide x 1 tall
     }
-    dev.layoutW = 2;
-    dev.layoutH = perSide;
 }
 
 export function Render() {
@@ -191,22 +166,22 @@ export function Render() {
         device.log(`[GoveeCustom] first Render for ${dev.sku} @ ${dev.ip} (${dev.ledCount} zones, mode=${lightingMode})`);
     }
 
-    // Heartbeat re-arm: keeps the device in streaming mode and recovers
-    // automatically after an app update / power blip. No status reply needed.
+    // Heartbeat re-arm: keeps the device in streaming mode.
     const reArmMs = (parseInt(reArmSeconds) || 4) * 1000;
     if (now - dev.lastArm > reArmMs) armDevice(now, false);
 
-    // Sample the SignalRGB canvas per zone.
+    // Sample the SignalRGB canvas per subdevice: Left 1..N, then Right 1..N.
     const colors = [];
-    for (let i = 0; i < dev.ledCount; i++) {
-        const p = dev.ledPositions[i];
-        let c;
-        if (lightingMode === "Forced") {
-            c = toRgb(forcedColor);
-        } else {
-            c = device.color(p[0], p[1]); // [r,g,b]
+    for (let s = 0; s < dev.subs.length; s++) {
+        for (let i = 0; i < dev.perSide; i++) {
+            let c;
+            if (lightingMode === "Forced") {
+                c = toRgb(forcedColor);
+            } else {
+                c = device.subdeviceColor(dev.subs[s], i, 0);
+            }
+            colors.push(c || [0, 0, 0]);
         }
-        colors.push(c);
     }
 
     let ok;
@@ -217,8 +192,7 @@ export function Render() {
     }
     dev.sentCount++;
 
-    // Throttled diagnostics (~every 3s): confirms Render is running, what
-    // color it sampled for zone 0, and whether the UDP send succeeded.
+    // Throttled diagnostics (~every 3s)
     if (now - dev.lastDebug > 3000) {
         dev.lastDebug = now;
         const z = colors[0] || [0, 0, 0];
@@ -228,18 +202,17 @@ export function Render() {
 
 function armDevice(now, force) {
     dev.lastArm = now;
-    // Always (re)assert power on.
     sendCmd({ msg: { cmd: "turn", data: { value: 1 } } });
     if (dev.protocol !== PROTO_SOLID) {
-        sendCmd(razerModeCommand(true)); // enable DreamView/Razer streaming
+        sendCmd(razerModeCommand(true));
         dev.razerArmed = true;
     } else if (force) {
-        sendCmd(razerModeCommand(false)); // solid mode: make sure streaming is off
+        sendCmd(razerModeCommand(false));
         dev.razerArmed = false;
     }
 }
 
-/* ---- Frame builders (verified formats) ---- */
+/* ---- Frame builders ---- */
 
 function razerModeCommand(enable) {
     const en = enable ? 1 : 0;
@@ -251,7 +224,6 @@ function sendStream(colors) {
     let collection = [dev.gradientOff, colors.length];
     for (const c of colors) collection = collection.concat([c[0], c[1], c[2]]);
 
-    // DreamView (0xB0) is the default; Razer (proto 2) uses a fixed 0x0E header.
     let packet;
     if (dev.protocol === PROTO_RAZER) {
         packet = [0xBB, 0x00, 0x0E, 0xB0, 0x01, colors.length];
@@ -267,7 +239,7 @@ function sendStream(colors) {
 
 function sendSolid(c) {
     const key = c[0] + "," + c[1] + "," + c[2];
-    if (key === dev.lastSolid) return true; // only send on change
+    if (key === dev.lastSolid) return true;
     dev.lastSolid = key;
     return sendCmd({ msg: { cmd: "colorwc", data: {
         color: { r: c[0], g: c[1], b: c[2] }, colorTemInKelvin: 0
@@ -313,8 +285,6 @@ function toRgb(v) {
 }
 
 export function Shutdown(SystemSuspending) {
-    // Leave the device in a clean state so it isn't stuck holding a stale
-    // stream (which itself causes the "won't respond" symptom).
     try {
         if (dev.protocol !== PROTO_SOLID) sendCmd(razerModeCommand(false));
         if (onShutdown === "Turn device off") {
@@ -336,8 +306,8 @@ export function DiscoveryService() {
     this.Initialize = function () {
         service.log("Govee Custom discovery starting (v" + Version() + ")");
         this.startSocket();
-        this.loadCache();     // bring cached devices up instantly at boot
-        this.sendScan();      // then refresh live
+        this.loadCache();
+        this.sendScan();
     };
 
     this.startSocket = function () {
@@ -351,7 +321,6 @@ export function DiscoveryService() {
 
     this.sendScan = function () {
         const scan = { msg: { cmd: "scan", data: { account_topic: "reserve" } } };
-        // Primary: multicast. Fallbacks: broadcast + any manual IPs.
         const targets = [MCAST_ADDR, BCAST_ADDR].concat(MANUAL_IPS);
         for (const t of targets) {
             try { this.sock.write(scan, t, PORT_SCAN); }
@@ -385,7 +354,7 @@ export function DiscoveryService() {
             service.announceController(ctrl);
             this.saveCache();
         } else {
-            // Known device — keep IP fresh in case DHCP moved it.
+            // Known device: keep IP fresh and re-apply the current profile.
             const prof = profileForSku(d.sku);
             const c = this.controllers[ip];
             c.ip = ip;
@@ -416,21 +385,21 @@ export function DiscoveryService() {
     };
 
     this.loadCache = function () {
-    try {
-        const raw = service.getSetting("goveeCustom", "cache");
-        if (!raw) return;
-        const cached = JSON.parse(raw);
-        for (const ip of Object.keys(cached)) {
-            const ctrl = cached[ip];
-            const prof = profileForSku(ctrl.sku);   // re-apply current profile
-            ctrl.protocol = prof.protocol;
-            ctrl.ledCount = prof.leds;
-            ctrl.name = "Govee " + (ctrl.sku || "device") + " (" + prof.label + ")";
-            this.controllers[ip] = ctrl;
-            service.addController(ctrl);
-            service.announceController(ctrl);
-            service.log("Restored cached " + ctrl.name + " (" + ctrl.ledCount + " zones)");
-        }
-    } catch (e) { /* ignore */ }
-};
+        try {
+            const raw = service.getSetting("goveeCustom", "cache");
+            if (!raw) return;
+            const cached = JSON.parse(raw);
+            for (const ip of Object.keys(cached)) {
+                const ctrl = cached[ip];
+                const prof = profileForSku(ctrl.sku);   // re-apply current profile
+                ctrl.protocol = prof.protocol;
+                ctrl.ledCount = prof.leds;
+                ctrl.name = "Govee " + (ctrl.sku || "device") + " (" + prof.label + ")";
+                this.controllers[ip] = ctrl;
+                service.addController(ctrl);
+                service.announceController(ctrl);
+                service.log("Restored cached " + ctrl.name + " (" + ctrl.ledCount + " zones)");
+            }
+        } catch (e) { /* ignore */ }
+    };
 }
